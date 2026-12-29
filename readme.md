@@ -32,8 +32,8 @@ The end-to-end process of matching 100,000 addresses to Ordnance Survey data, in
 - **\[OPTIONAL\]**: Construct Ordnance Survey canonical data using [ukam_os_builder](https://github.com/moj-analytical-services/ukam_os_builder). Skip this step if you already have a canonical dataset or are using another source.
 - **Input:** provide a messy dataset, such as addresses typed by users, and a canonical dataset of known addresses. See the [input data requirements](https://moj-analytical-services.github.io/uk_address_matcher/get_started/#input-data-requirements).
 - **Preparation:** addresses are cleaned, standardised, and enriched with useful features such as postcodes. See the [canonical dataset preprocessing guidance](https://moj-analytical-services.github.io/uk_address_matcher/get_started/#choose-whether-to-pre-process-your-canonical-dataset).
-- **Matching:** configurable matching stages compare each messy address with candidate canonical addresses, from exact matches through to probabilistic matching with Splink. See [choosing a matching threshold](https://moj-analytical-services.github.io/uk_address_matcher/choosing_a_matching_threshold/#choosing-a-matching-threshold).
-- **Output:** the best match, together with the match reason, match weight, and distinguishability score. See [choosing a matching threshold](https://moj-analytical-services.github.io/uk_address_matcher/choosing_a_matching_threshold/) for how to interpret these scores.
+- **Matching:** configurable matching stages compare each messy address with candidate canonical addresses, from exact matches through to probabilistic matching with Splink.
+- **Output:** the matched address, its ID and the reason for the match. The default Splink model also gives a [confidence score](https://moj-analytical-services.github.io/uk_address_matcher/choosing_a_matching_threshold/) from 0 to 1. Exact matches and unmatched addresses have no score.
 
 ## Installation
 
@@ -58,24 +58,23 @@ may repeat across textual variants of an address.
 
 `postcode` is optional; when omitted or null, it is extracted from `address_concat`.
 
-Given the following data:
+The example CSV files use `unique_id` for the input IDs.
 
 ### Messy data
 
-| address_id | address_concat | postcode |
+| unique_id | address_concat | postcode |
 |----------|----------------|----------|
 | m_1 | Flat A Example Court, 10 Demo Road, Townton | AB1 2BC |
-| ...more rows |
 
 ### Canonical data
 
-| address_id | address_concat | postcode |
+| unique_id | address_concat | postcode |
 |----------|----------------|----------|
-| c_1 | Flat A, 10 Demo Road, Townton | AB1 2BC |
-| c_2 | Flat B, 10 Demo Road, Townton | AB1 2BC |
-| c_3 | Basement Flat, 10 Demo Road, Townton | AB1 2BC |
-| ...more rows |
-
+| c_1 | 9 Demo Road, Townton | AB1 2BC |
+| c_2 | Flat A, 10 Demo Road, Townton | AB1 2BC |
+| c_3 | Flat B, 10 Demo Road, Townton | AB1 2BC |
+| c_4 | Flat C, 10 Demo Road, Townton | AB1 2BC |
+| c_5 | Basement Flat, 10 Demo Road, Townton | AB1 2BC |
 
 You can match it as follows:
 
@@ -93,20 +92,17 @@ matcher = AddressMatcher(
     con=con,
 )
 with matcher.match() as result:
-    result.matches().show(max_width=10000)
+    result.matches().select(
+        "address_id, canonical_address_id, match_reason, match_confidence"
+    ).show()
 con.close()
 ```
 
-Selected output columns:
+The matcher links `m_1` to Flat A (`c_2`). The confidence score is shown here to four decimal places.
 
-| address_id | canonical_address_id | original_address_concat | original_address_concat_canonical | match_reason | match_weight | distinguishability |
-|----------|------------------------|-------------------------|-----------------------------------|--------------|--------------|--------------------|
-| m_1 | c_2 | Flat A Example Court, 10 Demo Road, Townton | Flat A, 10 Demo Road, Townton | splink: probabilistic match | 13.5885 | 11.5033 |
-
-
-
-
-
+| address_id | canonical_address_id | match_reason | match_confidence |
+|------------|----------------------|--------------|-----------------:|
+| m_1 | c_2 | splink: probabilistic match | 0.9938 |
 
 ## Development
 
