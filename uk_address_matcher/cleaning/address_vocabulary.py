@@ -45,6 +45,20 @@ class _AddressVocabulary:
         "WAREHOUSE",
         "STUDIO",
     )
+    commercial_unit_markers: tuple[str, ...] = ("UNIT", "SUITE", "ROOM", "BLOCK")
+    commercial_positions: tuple[str, ...] = ("NORTH", "SOUTH", "EAST", "WEST")
+    commercial_weak_words: tuple[str, ...] = tuple(
+        "LTD LIMITED BUSINESS INDUSTRIAL ESTATE PARK FLOOR FLOORS CENTRE PART SHOP ROOM "
+        "FLAT BLOCK SUITES UNITS".split()
+    )
+    commercial_floor_aliases: tuple[tuple[str, str], ...] = (
+        ("GND", "GROUND"),
+        ("1ST", "FIRST"),
+        ("2ND", "SECOND"),
+        ("3RD", "THIRD"),
+        ("4TH", "FOURTH"),
+        ("5TH", "FIFTH"),
+    )
     floor_prefixes: tuple[str, ...] = (
         "BASEMENT",
         "GROUND",

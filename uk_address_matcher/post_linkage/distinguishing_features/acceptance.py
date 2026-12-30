@@ -13,6 +13,10 @@ from uk_address_matcher.post_linkage.distinguishing_features.context import (
 from uk_address_matcher.post_linkage.distinguishing_features.premise_guard import (
     _premise_conflicts_sql,
 )
+from uk_address_matcher.post_linkage.distinguishing_features.rates import (
+    _rates_evidence,
+    _rates_scores,
+)
 from uk_address_matcher.sql_pipeline.helpers import _uid
 
 if TYPE_CHECKING:
@@ -206,6 +210,9 @@ def _apply_contextual_acceptance(
     eligibility: duckdb.DuckDBPyRelation,
     profile: Literal["balanced", "precision"],
     prediction_floor: float,
+    *,
+    canonical: duckdb.DuckDBPyRelation | None = None,
+    rates_codes: duckdb.DuckDBPyRelation | None = None,
 ) -> duckdb.DuckDBPyRelation:
     evidence = _contextual_reranking_features(
         con,
@@ -225,7 +232,13 @@ def _apply_contextual_acceptance(
         FROM ({evidence.sql_query()}) features
         JOIN ({eligibility.sql_query()}) gates USING (input_id, original_rank)
     """).fetchall()
-    decisions = _contextual_decisions(con, con.table(scored))
+    scores = con.table(scored)
+    if rates_codes is not None:
+        if canonical is None:
+            raise ValueError("Business-rates reranking needs canonical metadata")
+        preference = _rates_evidence(con, scores, shortlist, canonical, rates_codes)
+        scores = _rates_scores(con, scores, preference)
+    decisions = _contextual_decisions(con, scores)
     return _contextual_reports(con, shortlist, reports, decisions, profile)
 
 
