@@ -51,6 +51,21 @@ class _AddressVocabulary:
         "LTD LIMITED BUSINESS INDUSTRIAL ESTATE PARK FLOOR FLOORS CENTRE PART SHOP ROOM "
         "FLAT BLOCK SUITES UNITS".split()
     )
+    shortlist_units: tuple[str, ...] = ("UNITS", "SUITES", "SHOP", "BAY")
+    shortlist_levels: tuple[str, ...] = ("LOWERGROUND", "MEZZANINE", "UPPER", "LOWER")
+    ancillary_assets: tuple[str, ...] = (
+        "CAR PARKING",
+        "PARKING SPACE",
+        "TELEPHONE KIOSK",
+        "TELEPHONE BOX",
+        "ADVERTISING",
+        "CASH MACHINE",
+        "ATM",
+        "BILLBOARD",
+        "MAST",
+        "CONTAINER",
+    )
+    shortlist_weak_terms: tuple[str, ...] = ("PREMISES", "OFFICES", "WORKS")
     commercial_sites: tuple[str, ...] = (
         "INDUSTRIAL ESTATE",
         "TRADE PARK",
