@@ -84,3 +84,26 @@ def _rates_features() -> str:
         units=vocab.alternation("commercial_unit_markers"),
         floors=vocab.alternation("floor_prefixes"),
     )
+
+
+def _sparse_premises_sql() -> str:
+    """Identify floor descriptions without a name and units without a site."""
+    return _rates_sql("sparse_premises").format(
+        markers=vocab.alternation("floor_markers"),
+        descriptors=vocab.alternation(
+            [
+                "floor_prefixes",
+                "floor_markers",
+                "floor_descriptors",
+                "commercial_positions",
+                "depth_positions",
+                "lateral_positions",
+            ]
+        ),
+    )
+
+
+def _numbered_sites_sql() -> str:
+    return _rates_sql("numbered_sites").format(
+        sites=vocab.alternation("commercial_sites")
+    )

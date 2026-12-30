@@ -441,6 +441,7 @@ class SplinkStage(MatchingStage):
                     self._predict_threshold_match_weight,
                     canonical=canonical_addresses,
                     rates_codes=self._rates_codes,
+                    source=source_context,
                 )
                 if self.minimum_match_confidence is not None:
                     accepted = accepted.filter(

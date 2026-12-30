@@ -51,6 +51,17 @@ class _AddressVocabulary:
         "LTD LIMITED BUSINESS INDUSTRIAL ESTATE PARK FLOOR FLOORS CENTRE PART SHOP ROOM "
         "FLAT BLOCK SUITES UNITS".split()
     )
+    commercial_sites: tuple[str, ...] = (
+        "INDUSTRIAL ESTATE",
+        "TRADE PARK",
+        "BUSINESS CENTRE",
+        "BUSINESS PARK",
+    )
+    floor_markers: tuple[str, ...] = ("FLOOR", "FLOORS", "BASEMENT", "MEZZANINE")
+    floor_descriptors: tuple[str, ...] = tuple(
+        "SIXTH UPPER LOWER PART OFFICE OFFICES WORKSHOP WORKSHOPS SHOP SHOPS PREMISES "
+        "SIDE AND OF AT".split()
+    )
     commercial_floor_aliases: tuple[tuple[str, str], ...] = (
         ("GND", "GROUND"),
         ("1ST", "FIRST"),

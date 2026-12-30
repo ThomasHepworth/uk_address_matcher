@@ -5,6 +5,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from uk_address_matcher.cleaning.address_vocabulary import _ADDRESS_VOCABULARY as vocab
+from uk_address_matcher.cleaning.commercial import (
+    _commercial_reference,
+    _numbered_sites_sql,
+    _rates_sql,
+    _sparse_premises_sql,
+)
 
 if TYPE_CHECKING:
     import duckdb
@@ -183,4 +189,36 @@ def _rates_scores(
             ) AS selection_score
         )
         FROM paired
+    """)
+
+
+def _rates_postcode_review(
+    con: duckdb.DuckDBPyConnection,
+    issued: duckdb.DuckDBPyRelation,
+    shortlist: duckdb.DuckDBPyRelation,
+    canonical: duckdb.DuckDBPyRelation,
+    source: duckdb.DuckDBPyRelation,
+    codes: duckdb.DuckDBPyRelation,
+) -> duckdb.DuckDBPyRelation:
+    """Mark sparse reports for withdrawal or a fresh comparison of the same pair."""
+    if "classificationcode" in canonical.columns:
+        canonical = _commercial_reference(canonical)
+    review = _rates_sql("postcode_review").format(
+        sparse_premises=_sparse_premises_sql(),
+        numbered_sites=_numbered_sites_sql(),
+        postcode=r"(?:[A-Z]{1,2}[0-9][A-Z0-9]?|GIR)[0-9][A-Z]{2}",
+    )
+    return con.sql(f"""
+        WITH issued AS MATERIALIZED ({issued.sql_query()}),
+        source AS ({source.sql_query()}),
+        shortlist AS ({shortlist.sql_query()}),
+        codes AS ({codes.sql_query()}),
+        aliases AS (
+            SELECT unique_id AS property_id, ukam_address_id AS alias_id,
+                upper(replace(postcode, ' ', '')) AS pc, clean_full_address AS address
+            FROM ({canonical.sql_query()})
+        ),
+        review AS ({review})
+        SELECT i.*, r.rescore FROM issued i
+        LEFT JOIN review r ON r.input_id = i.ukam_address_id_r
     """)

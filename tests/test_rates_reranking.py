@@ -8,10 +8,12 @@ from uk_address_matcher.linking_model.matching.stages.rates_premise import (
     _RatesPremiseStage,
 )
 from uk_address_matcher.post_linkage.distinguishing_features.acceptance import (
+    _apply_contextual_acceptance,
     _contextual_decisions,
 )
 from uk_address_matcher.post_linkage.distinguishing_features.rates import (
     _rates_evidence,
+    _rates_postcode_review,
     _rates_scores,
 )
 
@@ -230,3 +232,154 @@ def test_missing_metadata_only_disables_dependent_evidence(duck_con):
             duck_con.table("codes"),
         )
         assert evidence.fetchall() == expected
+
+
+def test_sparse_rates_reports_use_fresh_confidence_and_keep_eligibility(duck_con):
+    duck_con.sql("""
+        CREATE TABLE ref AS SELECT * FROM (VALUES
+            (1, 101, '8 ORBIT POINT INDUSTRIAL ESTATE COMET ROAD', 'XY1 1AA'),
+            (2, 102, 'UNIT 8 THE GALAXY SHEDS LUNAR WAY', 'XY1 2BB'),
+            (3, 103, '9 ORBIT POINT INDUSTRIAL ESTATE COMET ROAD', 'XY1 1AA'),
+            (4, 104, '10 ORBIT POINT INDUSTRIAL ESTATE COMET ROAD', 'XY1 1AA'),
+            (5, 105, 'GROUND FLOOR OFFICE 2 ORBIT ROAD', 'XY1 2BB')
+        ) t(ukam_address_id, unique_id, clean_full_address, postcode)
+    """)
+    source = duck_con.sql("""
+        SELECT * FROM (VALUES
+            (1, 11, 'UNIT 8'), (2, 12, 'GROUND FLOOR OFFICES')
+        ) t(ukam_address_id, unique_id, clean_full_address)
+    """)
+    source.create("inputs")
+    duck_con.sql("""
+        CREATE TABLE best AS SELECT s.ukam_address_id AS ukam_address_id_r,
+            s.unique_id AS unique_id_r, s.clean_full_address AS address_concat_r,
+            'XY1 1AA' AS postcode_r, c.ukam_address_id AS ukam_address_id_l,
+            c.unique_id AS unique_id_l, c.clean_full_address AS clean_full_address_l,
+            c.postcode AS postcode_l, IF(c.unique_id = 102, 2, 1) AS candidate_rank,
+            IF(c.unique_id = 102, -1.5, 7.4)::DOUBLE AS match_weight
+        FROM inputs s JOIN ref c ON (s.unique_id = 11 AND c.unique_id IN (101, 102))
+            OR (s.unique_id = 12 AND c.unique_id = 105)
+    """)
+    best = duck_con.table("best")
+    # The generic floor is confident enough to bypass the first review.
+    reports = best.filter("unique_id_r = 12").project(
+        "*, 0.99::DOUBLE AS first_pass_support"
+    )
+    codes = source.project("unique_id, NULL::VARCHAR AS vo")
+
+    def run(rates: duckdb.DuckDBPyRelation | None, allowed: str):
+        gates = best.project(
+            "ukam_address_id_r AS input_id, candidate_rank AS original_rank, "
+            f"{allowed} AS allowed"
+        )
+        result = _apply_contextual_acceptance(
+            duck_con,
+            best,
+            reports,
+            gates,
+            "balanced",
+            -20,
+            canonical=duck_con.table("ref"),
+            source=source,
+            rates_codes=rates,
+        )
+        assert result.columns == [*best.columns, "match_confidence"]
+        return (
+            result.order("unique_id_r")
+            .project("unique_id_l, match_weight, match_confidence")
+            .fetchall()
+        )
+
+    original = run(None, "true")
+    assert [row[0] for row in original] == [102, 105]
+    [(winner, weight, confidence)] = run(codes, "true")
+    assert (winner, weight) == (101, 7.4)
+    assert 0.5 <= confidence <= 1 and confidence != original[0][2]
+    assert run(codes, "candidate_rank = 2") == []
+
+
+def test_ambiguous_local_number_and_peer_evidence(duck_con):
+    duck_con.sql("""
+        CREATE TABLE ref AS SELECT * FROM (VALUES
+            (1, 10, '8 COMET WORKS', 'CI'),
+            (2, 20, 'UNIT 8 NEBULA ROAD', 'CI'),
+            (3, 30, '9 COMET WORKS', 'CI'),
+            (4, 40, '10 COMET WORKS', 'CI'),
+            (5, 10, 'UNIT 8 COMET WORKS', 'CI')
+        ) t(ukam_address_id, unique_id, clean_full_address, classificationcode)
+    """)
+    ref = duck_con.table("ref").project(
+        "*, IF(unique_id = 20, 'XY1 2BB', 'XY1 1AA') AS postcode"
+    )
+    source = duck_con.sql("""
+        SELECT * FROM (VALUES (1, 'UNIT 8'), (2, 'UNIT 9'))
+            t(ukam_address_id, clean_full_address)
+    """)
+    issued = duck_con.sql("""
+        SELECT *, 'XY1 1AA' AS postcode_r FROM (VALUES
+            (1, 11, 20, 2, 3, 0.90), (2, 12, 30, 1, 7, 0.85)
+        ) t(ukam_address_id_r, unique_id_r, unique_id_l, candidate_rank,
+            match_weight, match_confidence)
+    """)
+    leader = duck_con.sql("""
+        SELECT 1 AS ukam_address_id_r, 1 AS ukam_address_id_l,
+            10 AS unique_id_l, 1 AS candidate_rank, 7 AS match_weight
+    """)
+
+    def check(rows: duckdb.DuckDBPyRelation):
+        review = _rates_postcode_review(
+            duck_con, rows, leader, ref, source, rows.project("unique_id_r AS unique_id")
+        )
+        return review.filter("ukam_address_id_r = 1").project("rescore").fetchall()
+
+    # The explicit unit belongs to another alias. It cannot supply site evidence.
+    assert check(issued.filter("unique_id_r = 11")) == [(None,)]
+    assert check(
+        issued.filter("unique_id_r = 11").union(
+            issued.filter("unique_id_r = 12").project(
+                "* REPLACE (0.84 AS match_confidence)"
+            )
+        )
+    ) == [(None,)]
+    assert check(issued) == [(True,)]
+    duck_con.execute("INSERT INTO ref VALUES (6, 50, '7-11 LUNAR ROAD', 'CI')")
+    assert check(issued) == [(False,)]
+    duck_con.execute("INSERT INTO ref VALUES (7, 50, 'PARENT', 'PP01')")
+    assert check(issued) == [(True,)]
+    duck_con.execute("INSERT INTO ref VALUES (8, 60, 'STUDIO 8', 'CI')")
+    assert check(issued) == [(False,)]
+
+
+def test_generic_floor_needs_known_conflict_for_every_alias_and_rates_scope(duck_con):
+    source = duck_con.sql("""
+        SELECT * FROM (VALUES
+            (1, 'FIRST FLOOR SOUTH OFFICES'), (2, 'GROUND FLOOR ORBIT HOUSE'),
+            (3, 'GROUND FLOOR'), (4, 'GROUND FLOOR'), (5, 'GROUND FLOOR'),
+            (6, 'GROUND FLOOR'), (7, 'GROUND FLOOR')
+        ) t(ukam_address_id, clean_full_address)
+    """)
+    issued = source.project("""
+        ukam_address_id AS ukam_address_id_r, ukam_address_id AS unique_id_r,
+        ukam_address_id AS unique_id_l, 1 AS candidate_rank,
+        8 AS match_weight, 0.99 AS match_confidence,
+        IF(ukam_address_id = 6, NULL, 'XY1 1AA') AS postcode_r
+    """)
+    ref = duck_con.sql("""
+        SELECT *, 'OFFICE' AS clean_full_address FROM (VALUES
+            (1, 1, 'XY1 2BB'), (2, 2, 'XY1 2BB'), (3, 3, 'XY1 2BB'),
+            (4, 3, 'xy11aa'), (5, 4, 'XY1 2BB'), (6, 4, NULL),
+            (7, 5, 'XY1 2BB'), (8, 6, 'XY1 2BB'), (9, 7, 'XY1')
+        ) t(ukam_address_id, unique_id, postcode)
+    """)
+    review = _rates_postcode_review(
+        duck_con,
+        issued,
+        issued.project("*, unique_id_l AS ukam_address_id_l"),
+        ref,
+        source,
+        source.filter("ukam_address_id <> 5").project("ukam_address_id AS unique_id"),
+    )
+    assert review.order("unique_id_r").project("rescore").fetchall() == [
+        (False,),
+        *[(None,)] * 6,
+    ]
