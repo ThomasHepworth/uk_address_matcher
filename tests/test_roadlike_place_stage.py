@@ -859,3 +859,40 @@ def test_terminal_templates_include_numeric_anchor_and_district(duck_con):
         ("2", "14", 2, "HIGH STREET", 2),
         ("3", "12", 1, "14 HIGH STREET", 3),
     ]
+
+
+@pytest.mark.parametrize("require_support", [False, True])
+def test_tail_keys_match_scored_phrases_across_facilities_and_anchors(
+    duck_con, require_support
+):
+    source = duck_con.sql("""
+        SELECT * FROM (VALUES
+            ('a', '8 LONG HIGH STREET', 'AB1 2CD', ['8']),
+            ('b', 'FLAT 4 12 LONG HIGH STREET', 'AB1 3CD', ['4', '12']),
+            ('c', '14 INDUSTRIAL PARK LONG HIGH STREET', 'AB1 2CD', ['14']),
+            ('d', '6 GREEN MEADOW', 'AB1 2CD', ['6']),
+            ('e', 'UNIT 7 GREEN MEADOW INDUSTRIAL ESTATE', 'AB1 2CD', ['7']),
+            ('f', 'CARAVAN 8 LONG HIGH STREET', 'AB1 2CD', ['8'])
+        ) t(unique_id, clean_full_address, postcode, numeric_tokens)
+    """)
+    catalogue = _catalogue_from_source(duck_con, source)
+    expected = add_top_1_road_features(duck_con, source, catalogue)
+    keys = derive_top_1_road_keys(
+        duck_con,
+        source,
+        roadlike_places=catalogue,
+        require_catalogue_support=require_support,
+    )
+    assert keys.order("unique_id").fetchall() == (
+        expected.filter("road_1_norm IS NOT NULL")
+        .select("unique_id, road_1_norm")
+        .order("unique_id")
+        .fetchall()
+    )
+    assert keys.select("unique_id").order("unique_id").fetchall() == [
+        ("a",),
+        ("b",),
+        ("c",),
+        ("d",),
+        ("e",),
+    ]

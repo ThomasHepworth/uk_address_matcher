@@ -919,7 +919,7 @@ def _materialized_road_scores(
                 )
             )
             scorecard = json.loads(model_path.read_text(encoding="utf-8"))
-            candidate_source = prepared_table
+            candidate_sources = None
             if deduplicate_tails:
                 signature_district = (
                     ", postcode_district" if catalogue_has_district else ""
@@ -939,39 +939,25 @@ def _materialized_road_scores(
                     GROUP BY road_tail_tokens, allow_truncated_windows
                         {signature_district}
                 """).fetchall()
-                candidate_source = f"""(
+                # Positions are relative to the numeric anchor. The prepared tail
+                # starts just after it, including for rows with facility clauses.
+                district = (
+                    "postcode_district" if catalogue_has_district else "NULL::VARCHAR"
+                )
+                candidate_sources = f"""(
                     SELECT
-                        address_id AS unique_id,
-                        array_to_string(
-                            list_prepend('0', road_tail_tokens), ' '
-                        ) AS clean_full_address,
-                        '' AS postcode,
-                        {
-                    "postcode_district" if catalogue_has_district else "''"
-                } AS postcode_district,
-                        '0' AS rightmost_numeric_value,
-                        1 AS rightmost_numeric_position,
-                        list_prepend('0', road_tail_tokens) AS peeled_tokens,
-                        ['0'] AS numeric_tokens
+                        address_id,
+                        NULL::VARCHAR AS full_postcode,
+                        {district} AS postcode_district,
+                        NULL::VARCHAR AS rightmost_numeric_value,
+                        0 AS numeric_anchor,
+                        road_tail_tokens AS address_tokens,
+                        allow_truncated_windows
                     FROM {signatures_table}
-                    WHERE allow_truncated_windows
-                    UNION ALL
-                    SELECT
-                        prepared.unique_id,
-                        prepared.clean_full_address,
-                        prepared.postcode,
-                        prepared.postcode_district,
-                        prepared.rightmost_numeric_value,
-                        prepared.rightmost_numeric_position,
-                        prepared.peeled_tokens,
-                        prepared.numeric_tokens
-                    FROM {signatures_table} AS signatures
-                    JOIN {prepared_table} AS prepared
-                        ON signatures.address_id = CAST(prepared.unique_id AS VARCHAR)
-                    WHERE NOT signatures.allow_truncated_windows
                 )"""
             candidate_sql = roadlike_place_prepared_candidate_sql(
-                candidate_source,
+                prepared_table,
+                candidate_source_relation=candidate_sources,
                 catalogue_width_relation=(
                     catalogue_view if require_catalogue_support else None
                 ),
