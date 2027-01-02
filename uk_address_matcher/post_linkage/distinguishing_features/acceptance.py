@@ -6,9 +6,11 @@ from functools import lru_cache
 from importlib.resources import files
 from typing import TYPE_CHECKING, Literal
 
+from uk_address_matcher.cleaning.context_fields import _FLAT_LETTER, _FLAT_LEVEL
 from uk_address_matcher.cleaning.local_keys import _premises_suffix_sql
 from uk_address_matcher.cleaning.pipelines import _classify_numericless
 from uk_address_matcher.post_linkage.distinguishing_features.context import (
+    _ContextPolicy,
     _contextual_reranking_features,
     _postcode_coverage_sql,
 )
@@ -274,6 +276,12 @@ def _apply_contextual_acceptance(
             LEFT JOIN ({flat_aliases.sql_query()}) f
                 ON b.ukam_address_id_r = f.ukam_address_id
         """)
+    check_identifiers = (
+        profile == "precision"
+        and rates_codes is None
+        and "numeric_range_relationship" in shortlist.columns
+        and {"original_address_concat", "unique_id"} <= set(canonical.columns)
+    )
     evidence = _contextual_reranking_features(
         con,
         candidates,
@@ -282,6 +290,7 @@ def _apply_contextual_acceptance(
             "first_pass_support AS support"
         ),
         prediction_floor=prediction_floor,
+        check_identifiers=check_identifiers,
     )
     pairs = con.sql(f"""
         SELECT features.*, gates.allowed,
@@ -294,6 +303,8 @@ def _apply_contextual_acceptance(
     scores = _score_contextual_pairs(con, pairs, keep_features=rates_codes is not None)
     if rates_codes is None:
         decisions = _contextual_decisions(con, scores)
+        if check_identifiers:
+            decisions = _precision_decisions(con, decisions, scores, shortlist, canonical)
         return _contextual_reports(con, shortlist, reports, decisions, profile)
 
     if source is None:
@@ -307,6 +318,71 @@ def _apply_contextual_acceptance(
     return _recheck_rates_units(con, review, scores, shortlist, profile)
 
 
+def _precision_decisions(
+    con: duckdb.DuckDBPyConnection,
+    decisions: duckdb.DuckDBPyRelation,
+    scores: duckdb.DuckDBPyRelation,
+    shortlist: duckdb.DuckDBPyRelation,
+    canonical: duckdb.DuckDBPyRelation,
+) -> duckdb.DuckDBPyRelation:
+    """Extra reviews can withdraw the original leader, never promote a rival."""
+    policy = _ContextPolicy()
+    return con.sql(rf"""
+        WITH winners AS MATERIALIZED (
+            SELECT d.*, s.extra_review, s.same_digits, s.single_number_conflict,
+                s.source_has_number
+            FROM ({decisions.sql_query()}) d
+            JOIN ({scores.sql_query()}) s USING (input_id, original_rank)
+        ),
+        comparable AS (
+            SELECT w.input_id, b.unique_id_l AS property_id,
+                upper(b.address_concat_r) AS src, upper(b.clean_full_address_l) AS dest,
+                w.same_digits, w.single_number_conflict AND
+                    strength / (neither_strength * exp({policy.number_conflict_offset})
+                        + strength + rival) < {policy.precision_threshold} AS weak_number,
+                regexp_extract_all(src, '{_FLAT_LETTER}', 1) AS src_letters,
+                regexp_extract_all(dest, '{_FLAT_LETTER}', 1) AS dest_letters,
+                regexp_extract_all(src, '{_FLAT_LEVEL}', 1) AS src_levels,
+                regexp_extract_all(dest, '{_FLAT_LEVEL}', 1) AS dest_levels
+            FROM winners w JOIN ({shortlist.sql_query()}) b
+                ON b.ukam_address_id_r = w.input_id AND b.candidate_rank = w.winning_rank
+            WHERE (NOT w.extra_review OR w.winning_rank = 1)
+                AND b.postcode_r = nullif(b.postcode_l, '')
+                AND b.numeric_range_relationship = 'neutral' AND w.source_has_number
+        ),
+        conflicts AS (
+            SELECT input_id, property_id, CASE
+                WHEN NOT same_digits AND weak_number THEN 'number'
+                WHEN same_digits AND len(src_letters) = 1 AND len(dest_letters) = 1
+                    AND src_letters <> dest_letters THEN 'letter'
+                WHEN same_digits AND len(src_levels) = 1 AND len(dest_levels) = 1
+                    AND src_levels <> dest_levels THEN 'level'
+            END AS kind, src_letters[1] AS letter, src_levels[1] AS level,
+                regexp_extract(src, '[0-9]+') AS digits
+            FROM comparable
+        ),
+        unsupported AS (
+            SELECT f.input_id FROM conflicts f
+            JOIN ({canonical.sql_query()}) c ON c.unique_id::VARCHAR = f.property_id
+            WHERE f.kind IS NOT NULL
+            GROUP BY f.input_id
+            HAVING NOT bool_or(CASE f.kind
+                WHEN 'letter' THEN list_contains(regexp_extract_all(
+                    upper(c.original_address_concat), '{_FLAT_LETTER}', 1), f.letter)
+                WHEN 'level' THEN list_contains(regexp_extract_all(
+                    upper(c.original_address_concat), '{_FLAT_LEVEL}', 1), f.level)
+                ELSE list_contains(regexp_extract_all(
+                    c.original_address_concat, '[0-9]+'), f.digits)
+            END)
+        )
+        SELECT w.* REPLACE (
+            w.report_precision AND u.input_id IS NULL AS report_precision
+        )
+        FROM winners w LEFT JOIN unsupported u USING (input_id)
+        WHERE NOT w.extra_review OR u.input_id IS NOT NULL
+    """)
+
+
 def _score_contextual_pairs(
     con: duckdb.DuckDBPyConnection,
     pairs: duckdb.DuckDBPyRelation,
@@ -317,7 +393,8 @@ def _score_contextual_pairs(
     columns = (
         "*"
         if keep_features
-        else "input_id, original_rank, weight, allowed, neither_strength"
+        else "input_id, original_rank, weight, allowed, neither_strength, extra_review, "
+        "source_has_number, same_digits, single_number_conflict"
     )
     scored = f"__ukam__tmp_context_{_uid()}"
     con.execute(f"""
@@ -387,12 +464,14 @@ def _contextual_decisions(
             )
             QUALIFY row_number() OVER ranked = 1
         )
-        SELECT input_id, IF(strength > rival, original_rank, NULL) AS winning_rank,
+        SELECT input_id, original_rank, strength, rival, neither_strength,
+            IF(strength > rival, original_rank, NULL) AS winning_rank,
             IF(eligible, score, NULL) AS selection_score,
             -- Calibrate rejection only after selecting a unique eligible winner.
             strength / (neither_strength + strength + rival) AS match_confidence,
             winning_rank IS NOT NULL AND match_confidence >= 0.475 AS report_balanced,
-            report_balanced AND match_confidence >= 0.93 AS report_precision
+            report_balanced AND match_confidence >= {_ContextPolicy().precision_threshold}
+                AS report_precision
         FROM winners
     """)
 

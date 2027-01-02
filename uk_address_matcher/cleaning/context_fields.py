@@ -31,3 +31,21 @@ def _initial_agreement_sql() -> str:
             AND damerau_levenshtein(source_names[1], candidate_names[1]) = 1
         ), false)
     """
+
+
+_FLAT_LETTER = rf"\b(?:{vocab.alternation('lettered_flat_markers')})\s+([A-Z])\b"
+_FLAT_LEVEL = rf"\b({vocab.alternation('flat_levels')})\s+{vocab.flat_forms[0]}\b"
+
+
+def _identity_check_sql() -> str:
+    """Cheap screen for leaders that would otherwise skip contextual review."""
+    return rf"""
+        postcode_match AND (
+            regexp_extract(source_text, '[0-9]+')
+                <> regexp_extract(candidate_text, '[0-9]+')
+            OR regexp_extract(upper(source_text), '{_FLAT_LETTER}', 1)
+                <> regexp_extract(upper(candidate_text), '{_FLAT_LETTER}', 1)
+            OR regexp_extract(upper(source_text), '{_FLAT_LEVEL}', 1)
+                <> regexp_extract(upper(candidate_text), '{_FLAT_LEVEL}', 1)
+        )
+    """

@@ -39,6 +39,8 @@ class _AddressVocabulary:
     local_components: tuple[str, ...] = ("UNIT", "GARAGE", "REAR", "LAND", "PART")
     local_prefixes: tuple[str, ...] = ("THE", "GROUND")
     flat_forms: tuple[str, ...] = ("FLAT", "FFLAT")
+    lettered_flat_markers: tuple[str, ...] = ("FLAT", "APARTMENT")
+    flat_levels: tuple[str, str] = ("UPPER", "LOWER")
     protected_endings: tuple[str, ...] = tuple(
         "UNIT APARTMENT BASEMENT GROUND UPPER LOWER REAR FRONT FLOOR ROOM COTTAGE "
         "COTTAGES HOUSE STEADING BARN FARM LODGE GARAGE BUNGALOW BUNGALOWS BUILDING "
@@ -125,7 +127,7 @@ class _AddressVocabulary:
     opposing_directions: tuple[tuple[str, str], ...] = (
         ("NORTH", "SOUTH"),
         ("EAST", "WEST"),
-        ("UPPER", "LOWER"),
+        flat_levels,
         ("HIGHER", "LOWER"),
     )
     relation_markers: tuple[str, ...] = (

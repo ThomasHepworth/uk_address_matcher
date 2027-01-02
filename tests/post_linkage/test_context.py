@@ -12,11 +12,13 @@ from uk_address_matcher.post_linkage.analyse_results import (
 )
 from uk_address_matcher.post_linkage.distinguishing_features.acceptance import (
     _accept_shortlist,
+    _apply_contextual_acceptance,
     _contextual_decisions,
     _contextual_eligibility,
     _contextual_reports,
     _fitted_calibration,
     _neither_strength_sql,
+    _precision_decisions,
 )
 from uk_address_matcher.post_linkage.distinguishing_features.context import (
     _contextual_reranking_features,
@@ -369,3 +371,88 @@ def test_coverage_checks_all_aliases_once_per_input() -> None:
         assert not con.sql(_postcode_coverage_sql(shortlist, canonical)).fetchall()
         subset = canonical.filter("property_id <> 3")
         assert con.sql(_postcode_coverage_sql(shortlist, subset)).fetchall() == [(2, 10)]
+
+
+def test_precision_reopens_only_unsupported_identity_conflicts() -> None:
+    with duckdb.connect() as con:
+        best = con.sql("""
+            SELECT i AS ukam_address_id_r, i::VARCHAR AS unique_id_l,
+                1 AS candidate_rank, 20.0 AS match_weight, 'ZZ8 1CC' AS postcode_l,
+                pc AS postcode_r, src AS address_concat_r, dest AS clean_full_address_l,
+                rel AS numeric_range_relationship
+            FROM (VALUES
+                (1, 'Flat K 8 Moon Way', 'FLAT L 8 MOON WAY', 'ZZ8 1CC', 'neutral'),
+                (2, 'Flat K 8 Moon Way', 'FLAT L 8 MOON WAY', 'ZZ8 1CC', 'neutral'),
+                (3, 'Lower Flat 9 Sky', 'UPPER FLAT 9 SKY', 'ZZ8 1CC', 'neutral'),
+                (4, 'Flat A 8 Moon Way', 'FLAT 1 8 MOON WAY', 'ZZ8 1CC', 'neutral'),
+                (5, '18 Moon Way', '26 MOON WAY', 'ZZ8 1CC', 'neutral'),
+                (6, '18 Moon Way', '26 MOON WAY', 'ZZ8 1CC', 'neutral'),
+                (7, '18 Moon Way', '26 MOON WAY', 'ZZ8 1CC', 'overlap'),
+                (8, '18 Moon Way', '26 MOON WAY', 'ZZ8 1DD', 'neutral'),
+                (9, '18 Moon Way', '26 MOON WAY', NULL, 'neutral'),
+                (10, 'Lower Flat Sky', 'UPPER FLAT SKY', 'ZZ8 1CC', 'neutral'),
+                (11, 'Flat A or Flat B 9', 'FLAT C 9', 'ZZ8 1CC', 'neutral')
+            ) AS cases(i, src, dest, pc, rel)
+        """)
+        reports = best.project("*, 0.995::DOUBLE AS first_pass_support")
+        gates = best.project(
+            "ukam_address_id_r AS input_id, 1 AS original_rank, true AS allowed"
+        )
+        canonical = con.sql(f"""
+            SELECT unique_id_l AS unique_id,
+                clean_full_address_l AS original_address_concat,
+                postcode_l AS postcode FROM ({best.sql_query()})
+            UNION ALL VALUES ('2', 'Flat K 8 Moon Way', 'ZZ8 1CC'),
+                             ('6', '18 Moon Way', 'ZZ8 1CC')
+        """)
+
+        def returned(profile: str, reference: duckdb.DuckDBPyRelation) -> list[tuple]:
+            rows = _apply_contextual_acceptance(
+                con, best, reports, gates, profile, -20, canonical=reference
+            )
+            return (
+                rows.project("ukam_address_id_r, unique_id_l, match_confidence")
+                .order("ukam_address_id_r")
+                .fetchall()
+            )
+
+        baseline = returned("balanced", canonical)
+        assert [r[0] for r in baseline] == list(range(1, 12))
+        assert returned("precision", canonical.project("postcode")) == baseline
+        assert returned("precision", canonical) == [
+            row for row in baseline if row[0] not in (1, 3, 5)
+        ]
+
+
+def test_extra_review_keeps_strong_numbers_and_cannot_promote() -> None:
+    with duckdb.connect() as con:
+        scores = con.sql("""
+            SELECT i AS input_id, r AS original_rank, 20 AS weight, true AS allowed,
+                p::DOUBLE AS selection_score, n AS neither_strength,
+                i <> 4 AS extra_review, false AS same_digits, true AS source_has_number,
+                true AS single_number_conflict
+            FROM (VALUES (1, 1, .99, 0.01), (2, 1, .99, 1.0),
+                         (3, 1, .80, 1.0), (3, 2, .99, 1.0),
+                         (4, 1, .80, 1.0), (4, 2, .99, 1.0)) AS t(i, r, p, n)
+        """)
+        best = scores.project("""
+            input_id AS ukam_address_id_r, original_rank AS candidate_rank,
+            original_rank::VARCHAR AS unique_id_l, 'ZZ8 1CC' AS postcode_l,
+            'ZZ8 1CC' AS postcode_r, '18 Moon Way' AS address_concat_r,
+            '26 MOON WAY' AS clean_full_address_l, 'neutral' AS numeric_range_relationship
+        """)
+        canonical = con.sql("""
+            SELECT * FROM (VALUES ('1', '26 Moon Way'), ('2', '27 Moon Way'))
+                AS c(unique_id, original_address_concat)
+        """)
+        decisions = _contextual_decisions(con, scores)
+        assert decisions.order("input_id").project(
+            "winning_rank, report_precision"
+        ).fetchall() == [(1, True), (1, True), (2, True), (2, True)]
+        checked = _precision_decisions(con, decisions, scores, best, canonical)
+        assert checked.order("input_id").project(
+            "input_id, report_precision"
+        ).fetchall() == [
+            (2, False),
+            (4, False),
+        ]
